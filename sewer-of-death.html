@@ -1,0 +1,405 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SEWER OF DEATH</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;overflow:hidden;background:#050606;color:#eee;font-family:Georgia,serif}
+canvas{display:block}
+.screen{position:fixed;inset:0;z-index:5;display:flex;align-items:center;justify-content:center;text-align:center;background:linear-gradient(#0008,#000e)}
+.panel{width:min(650px,94vw);padding:30px;background:#090a09ed;border:1px solid #806c48;box-shadow:0 0 50px #000}
+h1{font-size:clamp(35px,7vw,68px);letter-spacing:5px;color:#c5a36d;margin:0 0 12px}
+.sub{letter-spacing:4px;color:#9e8d70;font:12px Arial}
+p{line-height:1.6;color:#c9c2b5}
+button{background:#241c16;color:#ead8b8;border:1px solid #a68b60;padding:13px 22px;margin:6px;cursor:pointer;font-weight:bold;letter-spacing:2px}
+button:hover{background:#542923}
+#start{background:radial-gradient(ellipse at center,#25231d,#030404 75%)}
+#pause,#shop,#end{display:none}
+#hud{display:none;position:fixed;z-index:2;inset:0;pointer-events:none;font:bold 15px Arial}
+#top{display:flex;justify-content:space-between;padding:15px;text-shadow:0 2px 6px black}
+.hudbox{background:#050505aa;padding:10px;border:1px solid #ffffff33}
+#vignette{position:absolute;inset:0;box-shadow:inset 0 0 150px #a00018;opacity:0;transition:opacity .15s}
+#hint{position:absolute;bottom:15px;left:50%;transform:translateX(-50%);background:#000a;padding:10px;white-space:nowrap;font-size:12px}
+#message{position:fixed;z-index:8;top:25%;left:0;right:0;text-align:center;font:bold 25px Arial;color:#e5c28d;text-shadow:0 2px 8px black;display:none}
+.shoprow{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #555;padding:8px;text-align:left;gap:8px}
+.small{font:12px Arial;color:#999}
+</style>
+</head>
+<body>
+<div id="hud">
+ <div id="top">
+  <div class="hudbox" id="level">LEVEL 1 / 100</div>
+  <div class="hudbox" id="money">◆ 0 Jembos</div>
+  <div class="hudbox" id="distance">MONSTER: 30 m</div>
+ </div>
+ <div id="vignette"></div>
+ <div id="hint">WASD: MOVE · SHIFT: SPRINT · SPACE: JUMP · MOUSE: LOOK · ESC: PAUSE</div>
+</div>
+<div id="message"></div>
+
+<section class="screen" id="start">
+ <div class="panel">
+  <h1>SEWER OF DEATH</h1>
+  <div class="sub">SURVIVAL HORROR</div>
+  <p>100 levels. Endless tunnels. Something is following you.</p>
+  <button onclick="startGame()">PLAY</button>
+  <button onclick="showShop('start')">SHOP</button>
+  <p class="small">Best played on PC. Mouse controls required.</p>
+ </div>
+</section>
+
+<section class="screen" id="pause">
+ <div class="panel">
+  <h1>PAUSED</h1>
+  <p>The tunnels are quiet. But not for long.</p>
+  <button onclick="resumeGame()">RESUME</button>
+  <button onclick="showShop('pause')">SHOP</button>
+  <button onclick="goStart()">MAIN MENU</button>
+ </div>
+</section>
+
+<section class="screen" id="shop">
+ <div class="panel">
+  <h1>SHOP</h1>
+  <p id="shopMoney">◆ 0 Jembos</p>
+  <div id="items"></div>
+  <button onclick="closeShop()">BACK</button>
+ </div>
+</section>
+
+<section class="screen" id="end">
+ <div class="panel">
+  <h1 id="endTitle">LEVEL COMPLETED</h1>
+  <p id="endText"></p>
+  <button onclick="nextLevel()">CONTINUE</button>
+ </div>
+</section>
+
+<div id="game"></div>
+
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+const $=id=>document.getElementById(id);
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x080a0b);
+scene.fog=new THREE.FogExp2(0x080a0b,.009);
+
+const camera=new THREE.PerspectiveCamera(76,innerWidth/innerHeight,.1,180);
+camera.position.set(0,1.7,0);
+
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.6));
+renderer.shadowMap.enabled=true;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure=1.15;
+$('game').appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0x9ca9b1,0x292019,.9));
+scene.add(new THREE.AmbientLight(0x9da1a1,.3));
+
+const flashlight=new THREE.SpotLight(0xe4e9dc,95,34,Math.PI/6,.7,1);
+flashlight.position.set(0,0,0);
+flashlight.target.position.set(0,-.4,-10);
+camera.add(flashlight);
+camera.add(flashlight.target);
+scene.add(camera);
+
+const player={x:0,z:0,y:0,vy:0,yaw:0,pitch:0};
+let level=1,money=0,active=false,paused=false;
+let monsterZ=-28,monsterX=0;
+let distance=28,progress=0;
+let keys={},walls=[],traps=[],lights=[];
+let oldTime=performance.now();
+let shopOrigin='start';
+let owned=new Set();
+
+const materials={
+ wall:new THREE.MeshStandardMaterial({color:0x45443e,roughness:.95}),
+ floor:new THREE.MeshStandardMaterial({color:0x343936,roughness:.4}),
+ rust:new THREE.MeshStandardMaterial({color:0x43251c,roughness:1}),
+ trap:new THREE.MeshStandardMaterial({color:0x76513b,roughness:.7})
+};
+
+function addBox(w,h,d,x,y,z,material=materials.wall){
+ const mesh=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),material);
+ mesh.position.set(x,y,z);
+ mesh.castShadow=true;
+ mesh.receiveShadow=true;
+ scene.add(mesh);
+ return mesh;
+}
+
+function clearWorld(){
+ for(const o of walls)scene.remove(o);
+ for(const o of traps)scene.remove(o);
+ for(const o of lights)scene.remove(o);
+ walls=[];traps=[];lights=[];
+}
+
+function addWorldObject(o,arr){
+ scene.add(o);arr.push(o);return o;
+}
+
+function makeTunnel(){
+ clearWorld();
+ const length=125;
+ addWorldObject(addBox(8,.4,length,0,-.3,-length/2,materials.floor),walls);
+ addWorldObject(addBox(8,.4,length,0,4.2,-length/2),walls);
+ addWorldObject(addBox(.4,4.5,length,-4,1.8,-length/2),walls);
+ addWorldObject(addBox(.4,4.5,length,4,1.8,-length/2),walls);
+
+ let z=-12;
+ while(z>-105){
+  const side=Math.random()<.5?-1:1;
+  const branchLength=12+Math.random()*18;
+  addWorldObject(addBox(branchLength,.4,4,side*branchLength/2,-.3,z,materials.floor),walls);
+  addWorldObject(addBox(branchLength,.4,4,side*branchLength/2,4.2,z),walls);
+  addWorldObject(addBox(.4,4.5,4,side*branchLength,1.8,z),walls);
+  addWorldObject(addBox(branchLength,4.5,.4,side*branchLength/2,1.8,z-2),walls);
+  if(Math.random()<.55){
+   addWorldObject(addBox(.4,4.5,4,side*branchLength/2,1.8,z),walls);
+  }
+  z-=12+Math.random()*10;
+ }
+
+ for(let zz=0;zz>-120;zz-=6){
+  for(const x of [-3.75,3.75]){
+   addWorldObject(addBox(.15,4.1,.22,x,1.8,zz,materials.rust),walls);
+  }
+  const lamp=new THREE.PointLight(0xffc477,2.4,15);
+  lamp.position.set(0,3.4,zz);
+  addWorldObject(lamp,lights);
+  if(Math.random()<.6){
+   const red=new THREE.PointLight(0x99001a,2.3,12);
+   red.position.set(0,2.7,zz-3);
+   addWorldObject(red,lights);
+  }
+ }
+
+ for(let i=0;i<8+Math.min(level,12);i++){
+  const tz=-12-i*10-Math.random()*5;
+  const tx=(Math.random()-.5)*5;
+  const plate=new THREE.Mesh(new THREE.BoxGeometry(1.4,.08,1.4),materials.trap);
+  plate.position.set(tx,.06,tz);
+  plate.userData={x:tx,z:tz,triggered:false};
+  addWorldObject(plate,traps);
+  const marker=new THREE.PointLight(0xff8a30,.35,3);
+  marker.position.set(tx,.5,tz);
+  addWorldObject(marker,lights);
+ }
+}
+makeTunnel();
+
+const monster=new THREE.Group();
+const body=new THREE.Mesh(
+ new THREE.CapsuleGeometry(.5,1.2,5,8),
+ new THREE.MeshStandardMaterial({color:0x080708,roughness:1})
+);
+body.position.y=1.1;
+monster.add(body);
+for(const x of [-.22,.22]){
+ const eye=new THREE.Mesh(new THREE.SphereGeometry(.075,10,8),
+ new THREE.MeshBasicMaterial({color:0xc56bff}));
+ eye.position.set(x,1.8,-.4);
+ monster.add(eye);
+}
+scene.add(monster);
+
+function hud(){
+ $('level').textContent=`LEVEL ${level} / 100`;
+ $('money').textContent=`◆ ${money} Jembos`;
+ $('distance').textContent=`MONSTER: ${Math.max(0,Math.round(distance))} m`;
+}
+function message(t){
+ $('message').textContent=t;
+ $('message').style.display='block';
+ setTimeout(()=>$('message').style.display='none',1500);
+}
+function show(id){
+ for(const x of ['start','pause','shop','end'])$(x).style.display='none';
+ if(id)$(id).style.display='flex';
+}
+
+function startGame(){
+ show(null);
+ makeTunnel();
+ player.x=0;player.z=0;player.y=0;player.vy=0;
+ camera.position.set(0,1.7,0);
+ player.yaw=0;player.pitch=0;
+ progress=0;distance=28+level*.12;
+ monster.position.set((Math.random()-.5)*2,0,-distance);
+ monsterZ=-distance;monsterX=monster.position.x;
+ $('hud').style.display='block';
+ active=true;paused=false;
+ hud();
+ renderer.domElement.requestPointerLock?.();
+}
+
+function pauseGame(){
+ if(!active)return;
+ active=false;paused=true;
+ document.exitPointerLock?.();
+ show('pause');
+}
+function resumeGame(){
+ show(null);active=true;paused=false;
+ renderer.domElement.requestPointerLock?.();
+}
+function goStart(){
+ active=false;paused=false;
+ document.exitPointerLock?.();
+ $('hud').style.display='none';
+ show('start');
+}
+function showShop(origin){
+ shopOrigin=origin;
+ active=false;paused=true;
+ document.exitPointerLock?.();
+ $('shopMoney').textContent=`◆ ${money} Jembos`;
+ const products=[
+  ['light','Better Flashlight',80],
+  ['boots','Sprint Shoes',120],
+  ['skin','The Drifter Skin',150],
+  ['business','Businessman Skin',180]
+ ];
+ $('items').innerHTML=products.map(([id,name,cost])=>
+ `<div class="shoprow"><span>${name}<br><small>Price: ◆ ${cost}</small></span><button data-id="${id}">${owned.has(id)?'OWNED':'BUY'}</button></div>`
+ ).join('');
+ $('items').querySelectorAll('button').forEach(b=>b.onclick=()=>{
+  const id=b.dataset.id;
+  const cost={light:80,boots:120,skin:150,business:180}[id];
+  if(owned.has(id)){message('ALREADY OWNED');return}
+  if(money<cost){message('NOT ENOUGH JEMBOS');return}
+  money-=cost;owned.add(id);hud();showShop(origin);message('PURCHASED!');
+ });
+ show('shop');
+}
+function closeShop(){
+ if(shopOrigin==='pause')show('pause');
+ else show('start');
+ paused=shopOrigin==='pause';
+ active=false;
+}
+function nextLevel(){
+ if(level>=100){
+  level=1;money+=250;
+  $('endTitle').textContent='YOU SURVIVED';
+ }else level++;
+ $('hud').style.display='block';
+ startGame();
+}
+function win(){
+ active=false;
+ document.exitPointerLock?.();
+ $('hud').style.display='none';
+ $('endTitle').textContent='LEVEL '+level+' COMPLETED';
+ $('endText').textContent='You found the exit. But the sewer goes on...';
+ show('end');
+ money+=15+level*2;
+ hud();
+}
+
+document.addEventListener('pointerlockchange',()=>{
+ if(!document.pointerLockElement&&active)pauseGame();
+});
+document.addEventListener('mousemove',e=>{
+ if(!active||!document.pointerLockElement)return;
+ player.yaw-=e.movementX*.002;
+ player.pitch-=e.movementY*.0018;
+ player.pitch=Math.max(-1.2,Math.min(1.2,player.pitch));
+});
+document.addEventListener('keydown',e=>{
+ keys[e.code]=true;
+ if(e.code==='Escape'&&active)pauseGame();
+ if(e.code==='Space')e.preventDefault();
+});
+document.addEventListener('keyup',e=>keys[e.code]=false);
+
+function update(dt){
+ if(!active)return;
+
+ const sprint=keys.ShiftLeft||keys.ShiftRight;
+ const speed=(sprint?8.5:5.1)*(owned.has('boots')?1.18:1);
+ let forward=0,side=0;
+ if(keys.KeyW||keys.ArrowUp)forward++;
+ if(keys.KeyS||keys.ArrowDown)forward--;
+ if(keys.KeyA||keys.ArrowLeft)side--;
+ if(keys.KeyD||keys.ArrowRight)side++;
+
+ const len=Math.hypot(forward,side)||1;
+ forward/=len;side/=len;
+
+ const sin=Math.sin(player.yaw),cos=Math.cos(player.yaw);
+ const dx=(side*cos-forward*sin)*speed*dt;
+ const dz=(-forward*cos-side*sin)*speed*dt;
+
+ const nx=player.x+dx,nz=player.z+dz;
+ if(Math.abs(nx)<3.35)player.x=nx;
+ if(nz<.1&&nz>-119)player.z=nz;
+
+ if(keys.Space&&player.y<=.001)player.vy=7.5;
+ player.vy-=18*dt;
+ player.y=Math.max(0,player.y+player.vy*dt);
+ if(player.y===0)player.vy=0;
+
+ camera.position.set(player.x,1.7+player.y,player.z);
+ camera.rotation.order='YXZ';
+ camera.rotation.set(player.pitch,player.yaw,0);
+
+ progress=Math.max(0,-player.z);
+ distance=Math.max(0,monsterZ-player.z);
+ monsterZ+=speed*dt*.30;
+ monsterX+=(player.x-monsterX)*dt*.6;
+ monster.position.set(monsterX,0,monsterZ);
+
+ for(const trap of traps){
+  const d=Math.hypot(player.x-trap.userData.x,player.z-trap.userData.z);
+  if(d<1.1&&!trap.userData.triggered){
+   trap.userData.triggered=true;
+   trap.material=new THREE.MeshStandardMaterial({color:0x9c1717});
+   trap.position.y=-.3;
+   message('TRAP ACTIVATED!');
+   player.vy=0;
+  }
+ }
+
+ $('vignette').style.opacity=String(Math.max(0,1-distance/25)*.9);
+ if(distance<1.6){
+  pauseGame();
+  message('THE CREATURE FOUND YOU');
+  return;
+ }
+
+ if(player.z<-115)win();
+ hud();
+}
+
+function animate(now){
+ requestAnimationFrame(animate);
+ const dt=Math.min(.04,(now-oldTime)/1000);
+ oldTime=now;
+ update(dt);
+ renderer.render(scene,camera);
+}
+requestAnimationFrame(animate);
+
+window.addEventListener('resize',()=>{
+ camera.aspect=innerWidth/innerHeight;
+ camera.updateProjectionMatrix();
+ renderer.setSize(innerWidth,innerHeight);
+});
+
+window.startGame=startGame;
+window.resumeGame=resumeGame;
+window.showShop=showShop;
+window.goStart=goStart;
+window.closeShop=closeShop;
+window.nextLevel=nextLevel;
+</script>
+</body>
+</html>
